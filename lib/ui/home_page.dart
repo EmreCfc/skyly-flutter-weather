@@ -20,9 +20,6 @@ import '../features/weather/widgets/daily_forecast_scene.dart';
 import '../features/weather/widgets/scene_loading.dart';
 import '../features/search/premium_search_sheet.dart';
 
-
-
-
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -58,13 +55,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   double? _manualLon;
 
   WeatherData? _data;
-  WeatherData? _lastGoodData; // son başarılı veri (ekran boş kalmasın)
+  WeatherData? _lastGoodData;
   String _status = 'Loading...';
   bool _isNight = false;
 
-  // Loader davranışını kontrol eden bayraklar
-  bool _isFirstLoad = true; // sadece app ilk açılışta true
-  bool _isUpdating = false; // şehir değişirken/refreshte true
+  bool _isFirstLoad = true;
+  bool _isUpdating = false;
+  bool _hasCacheAtBoot = false;
+
+  late final Future<SharedPreferences> _prefsF = SharedPreferences.getInstance();
+  bool _loadingInFlight = false;
 
   void _startMinuteAlignedClock() {
     _clockTimer?.cancel();
@@ -86,10 +86,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _loadRecents();
-    _loadFavs();
-    _restoreWeatherCache();
-    _load();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await Future.wait([
+        _loadRecents(),
+        _loadFavs(),
+        _restoreWeatherCache(),
+      ]);
+
+
+      if (_hasCacheAtBoot) {
+        await Future<void>.delayed(const Duration(seconds: 4));
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      }
+      await _load();
+    });
+
     _startMinuteAlignedClock();
   }
 
@@ -129,7 +141,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         required double lat,
         required double lon,
       }) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefsF;
     await prefs.setString(_cacheKeyWeatherJson, rawJson);
     await prefs.setString(_cacheKeyPlace, _place);
     await prefs.setDouble(_cacheKeyLat, lat);
@@ -141,7 +153,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _restoreWeatherCache() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefsF;
     final raw = prefs.getString(_cacheKeyWeatherJson);
     if (raw == null || raw.isEmpty) return;
 
@@ -152,12 +164,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final night = isNightNow(w);
       themeModeNotifier.value = night ? ThemeMode.dark : ThemeMode.light;
 
+      if (!mounted) return;
+      _hasCacheAtBoot = true;
+
       setState(() {
         _data = w;
         _lastGoodData = w;
         _isNight = night;
         _status = 'OK (cached)';
-        // cache varsa zaten ekran boş kalmasın
         _isFirstLoad = false;
       });
     } catch (_) {
@@ -168,11 +182,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // -------- Load & Location --------
 
   Future<void> _load() async {
+    if (_loadingInFlight) return;
+    _loadingInFlight = true;
+
     try {
       if (!mounted) return;
       setState(() {
         _isUpdating = true;
-        // Bu status metinleri artık tam ekran loader'ı tetiklemiyor
         _status = (_manualLat != null && _manualLon != null)
             ? 'Fetching weather...'
             : 'Getting location...';
@@ -203,7 +219,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _isNight = night;
         _data = w;
         _lastGoodData = w;
-
         _status = 'OK';
         _isUpdating = false;
         _isFirstLoad = false;
@@ -213,16 +228,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       setState(() {
         _status = 'Error: $e';
         _isUpdating = false;
-        // _data / _lastGoodData dokunma => ekran boş kalmasın
       });
+    } finally {
+      _loadingInFlight = false;
     }
   }
 
   Future<Position> _getPosition() async {
-    bool enabled = await Geolocator.isLocationServiceEnabled();
+    final enabled = await Geolocator.isLocationServiceEnabled();
     if (!enabled) throw Exception('Location services are disabled');
 
-    LocationPermission perm = await Geolocator.checkPermission();
+    var perm = await Geolocator.checkPermission();
     if (perm == LocationPermission.denied) {
       perm = await Geolocator.requestPermission();
     }
@@ -236,11 +252,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final last = await Geolocator.getLastKnownPosition();
     if (last != null) return last;
 
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+
     return Geolocator.getCurrentPosition(
-      locationSettings: AndroidSettings(
+      locationSettings:  AndroidSettings(
         accuracy: LocationAccuracy.low,
-        forceLocationManager: true,
-        timeLimit: const Duration(seconds: 12),
+        timeLimit: Duration(seconds: 12),
       ),
     );
   }
@@ -255,7 +272,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       await showModalBottomSheet(
         context: context,
-        backgroundColor: Colors.transparent, // 👈 ÖNEMLİ
+        backgroundColor: Colors.transparent,
         isScrollControlled: true,
         showDragHandle: true,
         builder: (ctx) {
@@ -281,8 +298,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 });
                 _load();
               },
-
-              // 📍 GPS
               onGpsTap: () {
                 Navigator.pop(ctx);
                 setState(() {
@@ -305,9 +320,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-
   Future<void> _loadRecents() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefsF;
     final raw = prefs.getString(_recentsKey);
     if (raw == null || raw.isEmpty) return;
 
@@ -317,6 +331,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           .map((m) => CityResult.fromJson(m))
           .toList();
 
+      if (!mounted) return;
       setState(() => _recents = list);
     } catch (_) {
       await prefs.remove(_recentsKey);
@@ -332,7 +347,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final trimmed = updated.take(8).toList();
     setState(() => _recents = trimmed);
 
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefsF;
     final raw = jsonEncode(trimmed.map((e) => e.toJson()).toList());
     await prefs.setString(_recentsKey, raw);
   }
@@ -344,7 +359,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _loadFavs() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefsF;
     final raw = prefs.getString(_favsKey);
     if (raw == null || raw.isEmpty) return;
 
@@ -361,7 +376,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _saveFavs() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefsF;
     final raw = jsonEncode(_favs.map((e) => e.toJson()).toList());
     await prefs.setString(_favsKey, raw);
   }
@@ -409,7 +424,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _place = 'Your location';
         _manualLat = null;
         _manualLon = null;
-
         _isUpdating = true;
         _status = 'Getting location...';
       });
@@ -421,12 +435,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (favIdx < 0 || favIdx >= _favs.length) return;
     final c = _favs[favIdx];
 
-    // ❗️ÖNEMLİ: burada _data = null YAPMIYORUZ
     setState(() {
       _place = '${c.name}, ${c.country}';
       _manualLat = c.lat;
       _manualLon = c.lon;
-
       _isUpdating = true;
       _status = 'Fetching weather...';
     });
@@ -468,7 +480,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return Scaffold(
       body: Stack(
         children: [
-          // 1) Background scene
           Positioned.fill(
             child: IgnorePointer(
               child: TickerMode(
@@ -491,8 +502,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ),
           ),
-
-          // 2) Foreground: swipe between GPS (page 0) and favorites (page 1..N)
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -503,8 +512,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 itemCount: 1 + _favs.length,
                 itemBuilder: (ctx, page) {
                   final d = data;
-
-                  // sadece ilk açılışta full-screen loading
                   if (d == null && _isFirstLoad) {
                     return SceneLoading(
                       status: _status,
@@ -514,7 +521,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     );
                   }
 
-                  // d hala null ise (çok nadir) boş bir şey döndür
                   if (d == null) return const SizedBox.shrink();
 
                   final nowcastText = d.nextPrecipEvent()?.toText();
@@ -535,7 +541,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           onToggleFavorite: _toggleFavoriteCurrent,
                         ),
                       ),
-
                       if (_isUpdating) ...[
                         const SliverToBoxAdapter(child: SizedBox(height: 10)),
                         SliverToBoxAdapter(
@@ -544,7 +549,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               const SizedBox(
                                 width: 14,
                                 height: 14,
-                                child: CircularProgressIndicator(strokeWidth: 2),
+                                child:
+                                CircularProgressIndicator(strokeWidth: 2),
                               ),
                               const SizedBox(width: 8),
                               Text(
@@ -561,7 +567,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                         ),
                       ],
-
                       SliverToBoxAdapter(
                         child: Padding(
                           padding: const EdgeInsets.only(top: 6),
@@ -572,9 +577,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
-
                       const SliverToBoxAdapter(child: SizedBox(height: 42)),
-
                       SliverToBoxAdapter(
                         child: HeroScene(
                           place: _place,
@@ -584,9 +587,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           isNight: isNight,
                         ),
                       ),
-
                       const SliverToBoxAdapter(child: SizedBox(height: 18)),
-
                       SliverToBoxAdapter(
                         child: MetricsRow(
                           isNight: isNight,
@@ -597,11 +598,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           '${d.uvIndex.toStringAsFixed(1)} (${uvLabel(d.uvIndex)})',
                         ),
                       ),
-
                       if (nowcastText != null) ...[
-
                         const SliverToBoxAdapter(child: SizedBox(height: 12)),
-
                         SliverToBoxAdapter(
                           child: NowcastLine(
                             text: nowcastText,
@@ -609,14 +607,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                         ),
                       ],
-
                       const SliverToBoxAdapter(child: SizedBox(height: 22)),
-
                       SliverToBoxAdapter(
                         child: Text(
                           'Next 24 hours',
-                          style:
-                          Theme.of(context).textTheme.titleMedium?.copyWith(
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(
                             color: onText,
                             shadows: _softTextShadow,
                             fontWeight: FontWeight.w600,
@@ -634,14 +632,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           isNight: isNight,
                         ),
                       ),
-
                       const SliverToBoxAdapter(child: SizedBox(height: 22)),
-
                       SliverToBoxAdapter(
                         child: Text(
                           '7-day forecast',
-                          style:
-                          Theme.of(context).textTheme.titleMedium?.copyWith(
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(
                             color: onText,
                             shadows: _softTextShadow,
                             fontWeight: FontWeight.w600,
@@ -659,13 +657,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           isNight: isNight,
                         ),
                       ),
-
                       const SliverToBoxAdapter(child: SizedBox(height: 18)),
                       SliverToBoxAdapter(
                         child: Center(
                           child: Text(
                             'Data by Open-Meteo',
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(
                               color: onSub,
                               shadows: _softTextShadow,
                             ),

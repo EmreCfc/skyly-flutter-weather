@@ -104,24 +104,28 @@ class WeatherLottieLayer extends StatelessWidget {
 
     // 📍 Sağ üst: clear / partly / fog
     if (isTopRightAnchored) {
-      return Positioned(
-        top: topInset + 12,
-        right: 12,
-        width: celestialSize,
-        height: celestialSize,
-        child: IgnorePointer(
-          child: Lottie.asset(
-            asset,
-            fit: BoxFit.cover,
-            repeat: true,
-            animate: TickerMode.of(context),
+      return Align(
+        alignment: Alignment.topRight,
+        child: Padding(
+          padding: EdgeInsets.only(top: topInset + 12, right: 12),
+          child: SizedBox(
+            width: celestialSize,
+            height: celestialSize,
+            child: IgnorePointer(
+              child: Lottie.asset(
+                asset,
+                fit: BoxFit.contain,
+                repeat: true,
+                animate: TickerMode.of(context),
+              ),
+            ),
           ),
         ),
       );
     }
 
     // 🌧️❄️⚡☁️ Full background
-    return Positioned.fill(
+    return SizedBox.expand(
       child: IgnorePointer(
         child: Lottie.asset(
           asset,

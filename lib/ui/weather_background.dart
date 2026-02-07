@@ -41,6 +41,8 @@ class _WeatherBackgroundState extends State<WeatherBackground>
   ui.Image? _texA;
   ui.Image? _texB;
 
+  bool _texLoading = false;
+
   WeatherSceneState? _scene;
   Size? _lastSize;
 
@@ -63,8 +65,8 @@ class _WeatherBackgroundState extends State<WeatherBackground>
         _controller!.stop();
       }
     }
-
-    _loadTextures();
+    // IMPORTANT:
+    // Do NOT generate cloud textures here. It can block the first frame on low-end devices.
   }
 
   @override
@@ -81,6 +83,7 @@ class _WeatherBackgroundState extends State<WeatherBackground>
         oldWidget.sunrise != widget.sunrise ||
         oldWidget.sunset != widget.sunset) {
       _scene = null; // force recompute
+      // We will re-check cloud needs in build() and load textures lazily if required.
     }
   }
 
@@ -93,21 +96,38 @@ class _WeatherBackgroundState extends State<WeatherBackground>
   }
 
   // =======================
-  // TEXTURES
+  // TEXTURES (LAZY)
   // =======================
-  Future<void> _loadTextures() async {
-    try {
-      final a = await makeCloudTexture(seed: 12, width: 512, height: 256);
-      final b = await makeCloudTexture(seed: 34, width: 512, height: 256);
+  void _ensureCloudTexturesIfNeeded(bool needsClouds) {
+    if (!needsClouds) return;
 
-      if (!mounted) return;
-      setState(() {
-        _texA = a;
-        _texB = b;
-      });
-    } catch (_) {
-      // silent fail is acceptable
-    }
+    // Already loaded
+    if (_texA != null && _texB != null) return;
+
+    // In-flight
+    if (_texLoading) return;
+
+    _texLoading = true;
+
+    // Start AFTER first frame to avoid blocking startup rendering.
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        // Lower resolution for much faster generation on low-end devices.
+        // If you want a bit more detail: try 384x192.
+        final a = await makeCloudTexture(seed: 12, width: 256, height: 128);
+        final b = await makeCloudTexture(seed: 34, width: 256, height: 128);
+
+        if (!mounted) return;
+        setState(() {
+          _texA = a;
+          _texB = b;
+        });
+      } catch (_) {
+        // silent fail is acceptable; clouds will simply not render
+      } finally {
+        _texLoading = false;
+      }
+    });
   }
 
   // =======================
@@ -137,6 +157,8 @@ class _WeatherBackgroundState extends State<WeatherBackground>
     }
 
     final scene = _scene!;
+    _ensureCloudTexturesIfNeeded(scene.needsClouds);
+
     final progress = widget.motionEnabled
         ? (_controller?.value ?? 0.0)
         : _staticProgress;
